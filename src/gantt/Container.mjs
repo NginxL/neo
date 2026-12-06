@@ -220,12 +220,6 @@ class Container extends SchedulerContainer {
     }
 
     /**
-     * The registered schedule analysis, an object providing `invalidateSchedule` and `getHighlights`.
-     * @member {Object|null} #analysis=null
-     * @private
-     */
-    #analysis = null
-    /**
      * The highlights from before an analysis registered as `{tasks, edges}`, restored on its release.
      * @member {Object|null} #analysisPrevious=null
      * @private
@@ -297,6 +291,13 @@ class Container extends SchedulerContainer {
      * @private
      */
     #pendingCleanup = null
+    /**
+     * The registered schedule analysis, an object providing `invalidateSchedule` and `getHighlights`.
+     * Managed through {@link #registerScheduleAnalysis} so fenced release and prior-highlight restore stay intact.
+     * @member {Object|null} scheduleAnalysis=null
+     * @protected
+     */
+    scheduleAnalysis = null
     /**
      * The link record each selected key named when it was selected: a key that later names another record, in a
      * replaced store or after a replaced record, no longer selects it.
@@ -412,14 +413,14 @@ class Container extends SchedulerContainer {
      * @protected
      */
     afterSetDependencyStore(value, oldValue) {
-        this.#analysis?.invalidateSchedule();
+        this.scheduleAnalysis?.invalidateSchedule();
         this.#dependencyCleanups.forEach(fn => fn());
         this.#dependencyCleanups = [];
         if (value) {
             let changed = () => {
                     if (this._movingTask || value.isUpdatingRows) return;
                     this.pruneDependencySelection();
-                    this.#analysis?.invalidateSchedule();
+                    this.scheduleAnalysis?.invalidateSchedule();
                     if (!(this.schedule?.isPublishing && this.#serviceCleanup)) this.syncDependencyLayer()
                 },
                 listeners = {mutate: changed, recordChange: changed, rowsChange: changed, filter: changed};
@@ -438,7 +439,7 @@ class Container extends SchedulerContainer {
      * @protected
      */
     afterSetEndDateField(value, oldValue) {
-        if (oldValue !== undefined) this.#analysis?.invalidateSchedule();
+        if (oldValue !== undefined) this.scheduleAnalysis?.invalidateSchedule();
         super.afterSetEndDateField(value, oldValue)
     }
 
@@ -494,7 +495,7 @@ class Container extends SchedulerContainer {
         this.#serviceCleanup?.();
         this.#serviceCleanup = value?.onCommit?.(() => {
             if (this.usesService(value)) {
-                this.#analysis?.invalidateSchedule();
+                this.scheduleAnalysis?.invalidateSchedule();
                 this.syncDependencyLayer()
             }
         }) || null
@@ -518,7 +519,7 @@ class Container extends SchedulerContainer {
      * @protected
      */
     afterSetStartDateField(value, oldValue) {
-        if (oldValue !== undefined) this.#analysis?.invalidateSchedule();
+        if (oldValue !== undefined) this.scheduleAnalysis?.invalidateSchedule();
         super.afterSetStartDateField(value, oldValue)
     }
 
@@ -535,7 +536,7 @@ class Container extends SchedulerContainer {
         // Another store's records reuse the keys of a running move: drop it before the grid draws them
         if (oldValue) this.#cascadeMotion?.stop();
         super.afterSetStore(value, oldValue);
-        this.#analysis?.invalidateSchedule();
+        this.scheduleAnalysis?.invalidateSchedule();
         this.#storeCleanups.forEach(fn => fn());
         this.#storeCleanups = [];
         if (value) {
@@ -545,7 +546,7 @@ class Container extends SchedulerContainer {
                     if (this._movingTask) return;
                     stale ||= invalidate;
                     if (value.isUpdatingRows) return;
-                    if (stale) { stale = false; this.#analysis?.invalidateSchedule(data) }
+                    if (stale) { stale = false; this.scheduleAnalysis?.invalidateSchedule(data) }
                     if (!(this.schedule?.isPublishing && this.#serviceCleanup)) this.syncDependencyLayer()
                 },
                 // A load, filter, sort or mutation lands a running cascade move, unless that move made it
@@ -586,7 +587,7 @@ class Container extends SchedulerContainer {
      * @protected
      */
     afterSetTimeAxis(value, oldValue) {
-        if (oldValue !== undefined) this.#analysis?.invalidateSchedule();
+        if (oldValue !== undefined) this.scheduleAnalysis?.invalidateSchedule();
         super.afterSetTimeAxis(value, oldValue);
         if (this.dependencyLayer) this.bindTimelineSubscriptions()
     }
@@ -602,7 +603,7 @@ class Container extends SchedulerContainer {
             if (this.isConstructed) {
                 this.rescheduleWorkingTime(Boolean(value), Boolean(oldValue))
             } else {
-                this.#analysis?.invalidateSchedule()
+                this.scheduleAnalysis?.invalidateSchedule()
             }
         }
     }
@@ -716,7 +717,7 @@ class Container extends SchedulerContainer {
         this.#cleanups = [];
         if (this.timeAxis) for (let key of ['start', 'end', 'pxPerMinute', 'size', 'tickUnit', 'tickStep', 'nonWorkingDays', 'nonWorkingDates', 'timeZone']) {
             this.#cleanups.push(this.observeConfig(this.timeAxis, key, () => {
-                if (['nonWorkingDays', 'nonWorkingDates', 'timeZone'].includes(key)) this.#analysis?.invalidateSchedule();
+                if (['nonWorkingDays', 'nonWorkingDates', 'timeZone'].includes(key)) this.scheduleAnalysis?.invalidateSchedule();
                 this.syncDependencyLayer()
             }))
         }
@@ -1027,7 +1028,7 @@ class Container extends SchedulerContainer {
         this.#pendingCleanup?.();
         this.#serviceCleanup?.();
         this.#pendingCleanup = this.#serviceCleanup = null;
-        this.#analysis = null;
+        this.scheduleAnalysis = this.#analysisPrevious = null;
         this.#cascadeMotion?.destroy();
         this.#cascadeMotion = null; // the grid's teardown unbinds the store next, which reads it
         this.#cleanups.forEach(fn => fn());
@@ -1504,7 +1505,7 @@ class Container extends SchedulerContainer {
                 return {record: row, changes: convert(row, item.changes), previous: convert(row, item.previous)}
             });
         if (animate) this.moveCascade(record, previous, cascaded, meta);
-        if (!this.#serviceCleanup) { this.#analysis?.invalidateSchedule(); this.syncDependencyLayer() }
+        if (!this.#serviceCleanup) { this.scheduleAnalysis?.invalidateSchedule(); this.syncDependencyLayer() }
         return this.publishTaskChange({
             cascaded,
             cycles: result.cycles || [],
@@ -1578,7 +1579,7 @@ class Container extends SchedulerContainer {
         let me = this;
 
         if (moved) {
-            me.#analysis?.invalidateSchedule();
+            me.scheduleAnalysis?.invalidateSchedule();
             me.moveCascade(record, previous, cascaded, meta)
         }
 
@@ -1615,19 +1616,19 @@ class Container extends SchedulerContainer {
     }
 
     /**
-     * @summary Registers an optional analysis and returns a fenced release function.
+     * @summary Registers an optional analysis on {@link #scheduleAnalysis} and returns a fenced release function.
      * @param {Object} analysis Object providing `invalidateSchedule` and `getHighlights`.
      * @returns {Function} Releases this registration only while it remains current.
      */
     registerScheduleAnalysis(analysis) {
-        if (!this.#analysis) this.#analysisPrevious = {
+        if (!this.scheduleAnalysis) this.#analysisPrevious = {
             tasks: [...(this.timelineColumn?.highlightedRecordIds || [])],
             edges: [...(this.dependencyLayer?.highlightedDependencyIds || [])]
         };
-        this.#analysis = analysis;
+        this.scheduleAnalysis = analysis;
         return () => {
-            if (this.#analysis !== analysis) return false;
-            this.#analysis = null;
+            if (this.scheduleAnalysis !== analysis) return false;
+            this.scheduleAnalysis = null;
             if (this.timelineColumn) this.timelineColumn.highlightedRecordIds = this.#analysisPrevious?.tasks || [];
             if (this.dependencyLayer) this.dependencyLayer.highlightedDependencyIds = this.#analysisPrevious?.edges || [];
             this.#analysisPrevious = null;
@@ -1681,7 +1682,7 @@ class Container extends SchedulerContainer {
             : [];
 
         if (!entries.length) {
-            me.#analysis?.invalidateSchedule();
+            me.scheduleAnalysis?.invalidateSchedule();
             if (me.isConstructed) me.syncDependencyLayer();
             if (cycles.length) me.fire('dependencyCycle', {cycles, record: null});
             return null
@@ -1864,7 +1865,7 @@ class Container extends SchedulerContainer {
      */
     syncScheduleHighlights(layerInputs={}) {
         let me       = this,
-            analysis = me.#analysis,
+            analysis = me.scheduleAnalysis,
             column   = me.timelineColumn,
             layer    = me.dependencyLayer,
             changed  = false;
